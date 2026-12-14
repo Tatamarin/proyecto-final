@@ -6,4 +6,4 @@ COPY app ./app
 COPY prompts ./prompts
 COPY alembic.ini ./alembic.ini
 COPY migrations ./migrations
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+CMD ["sh", "-c", "alembic upgrade head && exec python -m app.serve"]

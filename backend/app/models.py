@@ -56,6 +56,10 @@ class PromptVersion(Base):
 class AIExecution(Base):
     __tablename__ = "ai_executions"
     id: Mapped[int] = mapped_column(primary_key=True)
+    need_id: Mapped[int | None] = mapped_column(
+        ForeignKey("needs.id", name="fk_ai_executions_need_id", ondelete="SET NULL"),
+        index=True,
+    )
     prompt_version_id: Mapped[int | None] = mapped_column(ForeignKey("prompt_versions.id", ondelete="SET NULL"))
     agent_type: Mapped[str] = mapped_column(String(30), nullable=False)
     model: Mapped[str] = mapped_column(String(100), nullable=False)

@@ -1,0 +1,28 @@
+{
+  "title": "Reservas de salas de estudio",
+  "description": "La biblioteca permite a un estudiante con matrícula vigente reservar una sala de estudio por exactamente 60 minutos. Las reservas de una sala no se pueden solapar, pero se permiten franjas consecutivas y reservas simultáneas en salas distintas. El estudiante titular puede cancelar su reserva hasta una hora antes del inicio, incluido el instante exacto. La cancelación válida libera la franja. Una solicitud rechazada conserva las reservas existentes.",
+  "requirements": [
+    {"code":"REQ-001","type":"functional","title":"Validar matrícula y duración","description":"Aceptar solicitudes de estudiantes con matrícula vigente solo si la duración es exactamente de 60 minutos.","priority":"high","acceptance_criteria":[
+      {"code":"AC-001","description":"Una matrícula no vigente impide registrar la reserva."},
+      {"code":"AC-002","description":"La solicitud de 60 minutos es válida y cualquier otra duración se rechaza."}]},
+    {"code":"REQ-002","type":"functional","title":"Prevenir solapamientos por sala","description":"Comprobar la disponibilidad de la sala solicitada y conservar las reservas existentes si la solicitud se rechaza.","priority":"high","acceptance_criteria":[
+      {"code":"AC-003","description":"Una solicitud que se solapa en la misma sala se rechaza sin modificar las reservas existentes."},
+      {"code":"AC-004","description":"Una franja que inicia cuando termina la anterior se puede reservar en la misma sala."},
+      {"code":"AC-005","description":"Una solicitud simultánea en una sala distinta se puede registrar."}]},
+    {"code":"REQ-003","type":"functional","title":"Cancelar por titular dentro del plazo","description":"Permitir al titular cancelar hasta una hora antes del inicio, inclusive, y liberar la franja si la cancelación procede.","priority":"high","acceptance_criteria":[
+      {"code":"AC-006","description":"Solo el titular puede cancelar la reserva."},
+      {"code":"AC-007","description":"A 60 minutos del inicio el titular puede cancelar y liberar la franja. A menos de 60 minutos se rechaza la cancelación."}]}
+  ],
+  "cases": {
+    "AC-001":[{"title":"Matrícula no vigente","type":"negative","preconditions":["La sala está libre."],"test_data":["Matrícula vencida. Sala A, 10:00–11:00."],"steps":["Solicitar la franja como el estudiante indicado.","Consultar reservas de la sala."],"expected_result":"La solicitud se rechaza y no aparece una reserva nueva."}],
+    "AC-002":[{"title":"Duración de 60 frente a 59 minutos","type":"boundary","preconditions":["Matrícula vigente. Dos franjas libres."],"test_data":["Día 1: 10:00–11:00. Día 2: 10:00–10:59."],"steps":["Solicitar ambas franjas de manera independiente."],"expected_result":"La franja de 60 minutos se acepta y la de 59 se rechaza."}],
+    "AC-003":[{"title":"Solapamiento en la misma sala","type":"negative","preconditions":["Sala A reservada de 10:00 a 11:00."],"test_data":["Matrícula vigente. Sala A, 10:30–11:30."],"steps":["Solicitar la nueva franja.","Consultar la reserva original."],"expected_result":"Se rechaza la nueva solicitud y la reserva original permanece intacta."}],
+    "AC-004":[{"title":"Franjas contiguas en la misma sala","type":"boundary","preconditions":["Sala A reservada de 10:00 a 11:00."],"test_data":["Matrícula vigente. Sala A, 11:00–12:00."],"steps":["Solicitar la franja contigua.","Consultar las reservas."],"expected_result":"Se registran las dos franjas consecutivas."}],
+    "AC-005":[{"title":"Reservas simultáneas en salas distintas","type":"positive","preconditions":["Sala A reservada de 10:00 a 11:00. Sala B libre."],"test_data":["Matrícula vigente. Sala B, 10:00–11:00."],"steps":["Solicitar la franja de la sala B."],"expected_result":"La reserva de la sala B se registra."}],
+    "AC-006":[{"title":"Cancelación por una persona distinta del titular","type":"negative","preconditions":["Reserva vigente. Faltan dos horas."],"test_data":["Titular EST-01. Solicitante EST-02."],"steps":["Intentar cancelar como EST-02."],"expected_result":"Se rechaza la cancelación y la franja sigue ocupada."}],
+    "AC-007":[
+      {"title":"Cancelación exactamente a 60 minutos","type":"boundary","preconditions":["Reserva vigente que inicia a las 14:00."],"test_data":["Titular EST-01. Hora 13:00:00."],"steps":["Cancelar como EST-01.","Consultar disponibilidad."],"expected_result":"La cancelación se acepta y la franja se libera."},
+      {"title":"Cancelación faltando 59 minutos y 59 segundos","type":"boundary","preconditions":["Reserva vigente que inicia a las 14:00."],"test_data":["Titular EST-01. Hora 13:00:01."],"steps":["Intentar cancelar como EST-01.","Consultar disponibilidad."],"expected_result":"La cancelación se rechaza y la franja sigue ocupada."}
+    ]
+  }
+}

@@ -3,67 +3,160 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#102b32">
   <title>SDLC-AI | Trazabilidad de requisitos</title>
-  <link rel="stylesheet" href="/demo/style.css">
-  <script type="module" src="/demo/app.js"></script>
+  <link rel="stylesheet" href="/demo/style.css?v=4">
+  <script type="module" src="/demo/app.js?v=4"></script>
 </head>
 <body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+    <symbol id="file" viewBox="0 0 24 24"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM13 2v7h7M8 13h8m-8 4h5"/></symbol>
+    <symbol id="person" viewBox="0 0 24 24"><circle cx="10" cy="7" r="4"/><path d="M3 21v-2a5 5 0 0 1 5-5h4m2 3 2 2 5-6"/></symbol>
+    <symbol id="list" viewBox="0 0 24 24"><path d="M10 6h11M10 12h11M10 18h11M2 5l2 2 3-4M2 17l2 2 3-4"/></symbol>
+    <symbol id="matrix" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 9h18M9 9v12M3 15h18"/></symbol>
+    <symbol id="edit" viewBox="0 0 24 24"><path d="m15 5 4 4M4 16 17 3a2.83 2.83 0 0 1 4 4L8 20l-5 1z"/></symbol>
+    <symbol id="diagram" viewBox="0 0 212 108">
+      <g fill="none" stroke="currentColor" stroke-width="1.8">
+        <path d="M48 54h35m43 0h9q12 0 12-12V30q0-10 10-10h10m-41 34h9q12 0 12 12v12q0 10 10 10h10" stroke="#7cb7ae"/>
+        <rect x="4" y="33" width="44" height="42" rx="10" fill="white"/>
+        <path d="M16 47h20M16 54h14M16 61h9"/>
+        <rect x="81" y="30" width="48" height="48" rx="13" fill="currentColor"/>
+        <path d="M92 55h8l5-11 6 20 4-9h5" stroke="white"/>
+        <rect x="167" y="3" width="38" height="34" rx="9" fill="#dcf5ed"/>
+        <rect x="167" y="71" width="38" height="34" rx="9" fill="#dcf5ed"/>
+        <path d="m179 20 5 5 9-10m-14 73 5 5 9-10"/>
+      </g>
+    </symbol>
+  </svg>
   <header class="top">
-    <a href="/">SDLC-AI</a>
-    <a href="/docs">Documentación de la API</a>
-  </header>
-  <main>
-    <div class="intro">
+    <div class="shell">
+      <a class="brand" href="/" aria-label="SDLC-AI, inicio">
+        <svg viewBox="0 0 36 36" width="34" height="34" fill="none" aria-hidden="true">
+          <path d="M6 10h11q5 0 5 5v6q0 5 5 5h3M6 26h3q5 0 5-5v-6q0-5 5-5h11" stroke="#66e4be" stroke-width="3"/>
+          <g fill="#66e4be"><circle cx="6" cy="10" r="4"/><circle cx="30" cy="26" r="4"/></g>
+          <g fill="white"><circle cx="6" cy="26" r="4"/><circle cx="30" cy="10" r="4"/></g>
+        </svg>
+        SDLC-AI
+      </a>
       <h1>Trazabilidad de requisitos</h1>
-      <p>Registra una necesidad, revisa los requisitos y genera casos de prueba vinculados a sus criterios de aceptación.</p>
+      <span id="provider-status"></span>
+      <a class="docs" href="/docs" aria-label="Documentación de la API">API <svg aria-hidden="true"><use href="#arrow"/></svg></a>
     </div>
-    <p id="feedback" role="status" aria-live="polite"></p>
-    <div class="workspace">
-      <aside>
-        <section>
-          <h2>Proyecto</h2>
-          <label for="projects">Proyecto activo</label>
-          <select id="projects"><option value="">Selecciona un proyecto</option></select>
-          <form id="new-project">
-            <label for="project-name">Nombre del proyecto nuevo</label>
-            <div class="inline">
-              <input id="project-name" required maxlength="150" placeholder="Portal de clientes">
-              <button>Crear</button>
-            </div>
-          </form>
-        </section>
-        <section>
-          <h2>Necesidad</h2>
-          <label for="needs">Necesidad registrada</label>
-          <select id="needs" disabled><option value="">Selecciona una necesidad</option></select>
-          <form id="new-need">
-            <label for="description">Descripción de la necesidad nueva</label>
-            <textarea id="description" required minlength="10" maxlength="10000" rows="7"></textarea>
-            <p class="note">Usa datos sintéticos. La entrada se conserva en el historial de ejecución.</p>
-            <div class="actions">
-              <button id="example" type="button" class="secondary">Usar caso de ejemplo</button>
-              <button id="save-need" disabled>Registrar</button>
-            </div>
-          </form>
-          <button id="generate" disabled>Generar requisitos</button>
-        </section>
-      </aside>
-      <div class="results">
-        <section>
-          <h2>Requisitos y casos de prueba</h2>
-          <p id="generation"></p>
-          <div id="requirements"></div>
-        </section>
-        <section>
-          <h2>Matriz de trazabilidad del proyecto</h2>
-          <div class="table-wrap">
-            <table><thead><tr><th>Requisito</th><th>Criterio</th><th>Casos vinculados</th></tr></thead>
-            <tbody id="trace"></tbody></table>
+  </header>
+  <main class="shell">
+    <section id="start" class="empty" hidden>
+      <svg aria-hidden="true"><use href="#diagram"/></svg>
+      <h2>Tu primer proyecto</h2>
+      <button type="button" data-new-project><svg aria-hidden="true"><use href="#plus"/></svg>Crear proyecto</button>
+    </section>
+    <div id="workspace" hidden>
+      <div class="project-bar">
+        <div class="project-picker">
+          <label class="caption" for="projects">Proyecto</label>
+          <div class="switcher">
+            <h2 id="project-title"></h2>
+            <svg aria-hidden="true"><use href="#down"/></svg>
+            <select id="projects"></select>
           </div>
-          <p id="metrics" class="note"></p>
-        </section>
+        </div>
+        <button type="button" data-new-project class="text"><svg aria-hidden="true"><use href="#plus"/></svg>Nuevo proyecto</button>
+        <button id="evidence" type="button" class="secondary" title="Descargar evidencia del proyecto en JSON" disabled>
+          <svg aria-hidden="true"><use href="#download"/></svg>Exportar JSON
+        </button>
+      </div>
+      <div class="workspace">
+        <aside>
+          <section class="panel need-panel">
+            <div class="section-bar">
+              <h2><svg aria-hidden="true"><use href="#file"/></svg>Necesidad</h2>
+              <button id="add-need" class="text" type="button" aria-controls="new-need" hidden>
+                <svg aria-hidden="true"><use href="#plus"/></svg>Nueva
+              </button>
+            </div>
+            <div id="active-need" hidden>
+              <label for="needs" class="sr-only">Necesidad registrada</label>
+              <div class="switcher">
+                <span id="need-title"></span>
+                <svg aria-hidden="true"><use href="#down"/></svg>
+                <select id="needs" disabled></select>
+              </div>
+              <p id="need-text"></p>
+              <button id="expand-need" class="text" type="button" aria-expanded="false" aria-controls="need-text" hidden>Leer más</button>
+            </div>
+            <form id="new-need" hidden>
+              <label for="description">Nueva necesidad</label>
+              <textarea id="description" required minlength="10" maxlength="10000" rows="5" placeholder="¿Qué debe permitir el sistema?"></textarea>
+              <details class="privacy">
+                <summary>Usa datos sintéticos</summary>
+                El historial guarda tus entradas. En modo real, el proveedor recibe la necesidad o los requisitos aprobados y sus criterios.
+              </details>
+              <div class="actions">
+                <button type="button" id="cancel-need" class="text" hidden>Cancelar</button>
+                <button id="save-need" type="submit" disabled>Registrar</button>
+              </div>
+            </form>
+          </section>
+          <section id="review" class="panel" hidden>
+            <h2><svg aria-hidden="true"><use href="#person"/></svg>Revisión</h2>
+            <label for="reviewer">Código de revisor</label>
+            <input id="reviewer" maxlength="150" autocomplete="off" placeholder="REV-01">
+            <label for="reason">Justificación <span>(opcional)</span></label>
+            <textarea id="reason" maxlength="2000" rows="3" placeholder="Motivo de la próxima decisión"></textarea>
+          </section>
+        </aside>
+        <div class="results">
+          <nav aria-label="Vistas del proyecto">
+            <button type="button" id="work-view" aria-pressed="true" aria-controls="work">
+              <svg aria-hidden="true"><use href="#list"/></svg>Requisitos y casos<span id="total" hidden></span>
+            </button>
+            <button type="button" id="matrix-view" aria-pressed="false" aria-controls="matrix-panel">
+              <svg aria-hidden="true"><use href="#matrix"/></svg>Matriz del proyecto
+            </button>
+          </nav>
+          <section id="work" aria-labelledby="work-view">
+            <div id="case-review" hidden>
+              <div id="review-count" aria-live="polite"></div>
+              <button type="button" class="text" id="next-pending">Siguiente pendiente<svg aria-hidden="true"><use href="#arrow"/></svg></button>
+            </div>
+            <div id="generation"></div>
+            <div id="generate-panel" class="panel empty" hidden>
+              <svg aria-hidden="true"><use href="#diagram"/></svg>
+              <h3 id="no-need">Sin necesidades registradas</h3>
+              <button id="generate" type="button" aria-controls="requirements" disabled>Generar requisitos</button>
+              <div class="generation-loading" id="requirements-loading" role="status" hidden>Generando requisitos…</div>
+              <p id="generation-error" class="generation-error" role="alert" hidden></p>
+            </div>
+            <div id="requirements"></div>
+          </section>
+          <section id="matrix-panel" aria-labelledby="matrix-view" hidden>
+            <div id="metrics" class="panel"></div>
+            <div class="panel table-wrap">
+              <table>
+                <thead><tr><th>Requisito</th><th>Criterio</th><th>Casos de prueba</th></tr></thead>
+                <tbody id="trace"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
       </div>
     </div>
   </main>
+  <dialog id="project-dialog" aria-labelledby="create-title">
+    <form id="new-project">
+      <h2 id="create-title">Nuevo proyecto</h2>
+      <label for="project-name">Nombre</label>
+      <input id="project-name" required maxlength="150" placeholder="Portal de clientes" autofocus>
+      <p id="project-error" role="alert"></p>
+      <div class="actions">
+        <button type="button" class="text" id="cancel-project">Cancelar</button>
+        <button type="submit">Crear proyecto</button>
+      </div>
+    </form>
+  </dialog>
+  <p id="feedback" role="status" aria-live="polite"></p>
 </body>
 </html>

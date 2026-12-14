@@ -4,6 +4,8 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 
 class ProjectIn(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     name: str = Field(min_length=1, max_length=150)
     description: str = Field(default="", max_length=2000)
 
@@ -42,8 +44,14 @@ class RequirementUpdate(BaseModel):
 
 
 class ReviewDecision(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     reviewer: str = Field(default="user", min_length=1, max_length=150)
     reason: str | None = Field(default=None, max_length=2000)
+
+
+class RequirementEdit(RequirementUpdate, ReviewDecision):
+    pass
 
 
 class ProjectOut(ProjectIn):
@@ -84,11 +92,11 @@ class GeneratedTestCase(BaseModel):
     code: str = Field(min_length=1, max_length=30)
     title: str = Field(min_length=3, max_length=200)
     type: Literal["positive", "negative", "boundary"]
-    preconditions: list[str] = Field(default_factory=list)
+    preconditions: list[NonBlank] = Field(default_factory=list)
     test_data: list[NonBlank] = Field(default_factory=list)
     steps: list[NonBlank] = Field(min_length=1)
     expected_result: str = Field(min_length=5, max_length=5000)
-    acceptance_criteria_codes: list[str] = Field(min_length=1)
+    acceptance_criteria_codes: list[NonBlank] = Field(min_length=1)
 
     @field_validator("acceptance_criteria_codes")
     @classmethod

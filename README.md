@@ -1,15 +1,15 @@
-# SDLC-AI API
+# SDLC-AI
 
+Prototipo académico para transformar una necesidad en requisitos revisables y, tras su aprobación, en casos de prueba vinculados a criterios de aceptación. La interfaz web y la API incluyen recuperación de contraseña y reservas de salas.
 
-## Avance hasta la semana 11
+## Repositorio y documentación
 
-La interfaz se abre en [localhost:8000](http://localhost:8000/) después de ejecutar `docker compose up --build`. Con la clave de IA vacía puedes reproducir el caso sintético de recuperación de contraseña, aprobar los requisitos, generar casos y consultar la matriz.
-
-- [Guía de demostración y verificación](docs/ENTREGA_SEMANA_11.md)
-- [Escenario, protocolo e instrumento de línea base](docs/LINEA_BASE_SEMANA_11.md)
-
-
-API REST mínima para transformar una necesidad en requisitos revisables y, después de una aprobación humana, en casos de prueba trazables.
+- [Repositorio de SDLC-AI en GitHub](https://github.com/Tatamarin/proyecto-final)
+- [Arquitectura y flujo de la API](docs/IMPLEMENTATION.md)
+- [Modelo de datos y trazabilidad](docs/DATA_MODEL.md)
+- [Corte de la semana 11](docs/ENTREGA_SEMANA_11.md)
+- [Protocolo e instrumento de línea base](docs/LINEA_BASE_SEMANA_11.md)
+- [Evaluación con el proveedor real](docs/EVALUACION_FINAL.md)
 
 ## Alcance del MVP
 
@@ -23,25 +23,32 @@ Incluye:
 - trazabilidad explícita criterio de aceptación → caso de prueba;
 - indicadores de tiempo, completitud, trazabilidad y cobertura;
 - registro de cada ejecución de IA;
-- proveedor demo determinista cuando no existe `AI_API_KEY`.
+- interfaz web con descarga de evidencia JSON por proyecto;
+- proveedor demo determinista en modo `demo` o en modo `auto` sin credencial.
 
-No incluye autenticación, roles, interfaz web, generación de código, ejecución automática de pruebas, despliegue de aplicaciones ni automatización de otras fases del SDLC.
+El sistema se ejecuta como prototipo local con datos sintéticos. Los casos generados especifican pruebas del portal de referencia para su revisión.
 
 ## Ejecutar
 
-Requiere Docker Desktop con los puertos `5432` y `8000` disponibles.
+Requiere Docker Desktop. Los puertos locales predeterminados son `5432` y `8000`. Si están ocupados, ajusta `SDLC_DB_PORT` y `SDLC_API_PORT` en `.env`.
 
-```bash
-cp .env.example .env
-docker compose up --build
+En PowerShell, desde la raíz del proyecto, conserva cualquier configuración existente.
+
+```powershell
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -Destination .env }
+docker compose up -d --build --wait
 ```
 
-La clave de IA es opcional. Sin ella, el flujo completo funciona en modo demo.
+Para la evaluación, establece `AI_MODE=live` y `AI_API_KEY` en el archivo local `.env` o usa [el arranque con secreto montado](docs/EVALUACION_FINAL.md#identificación-del-proveedor). Vuelve a ejecutar el comando de arranque al cambiar la configuración. El modo real requiere credencial y las solicitudes pueden generar cargos. Para practicar sin consumir saldo usa `AI_MODE=demo`.
 
 - OpenAPI/Swagger: http://localhost:8000/docs
 - Salud: http://localhost:8000/health
+- Modo de generación: http://localhost:8000/api/runtime
+- Interfaz web: http://localhost:8000/
 
 ## Flujo mínimo
+
+El ejemplo asume una base nueva. Sustituye los identificadores por los devueltos por la API y revisa cada requisito antes de aprobarlo.
 
 ```bash
 # 1. Crear proyecto
@@ -60,7 +67,7 @@ curl -X POST http://localhost:8000/api/needs/1/generate-requirements
 # 4. Aprobar un requisito
 curl -X POST http://localhost:8000/api/requirements/1/decision/approve \
   -H 'Content-Type: application/json' \
-  -d '{"reviewer":"analista@ejemplo.com","reason":"Cumple los criterios"}'
+  -d '{"reviewer":"REV-01","reason":"Cumple los criterios"}'
 
 # 5. Generar pruebas y consultar trazabilidad
 curl -X POST http://localhost:8000/api/requirements/1/generate-tests
@@ -68,7 +75,7 @@ curl http://localhost:8000/api/projects/1/traceability
 curl http://localhost:8000/api/projects/1/metrics
 ```
 
-Las generaciones repetidas responden `409` para evitar duplicados. Las respuestas del proveedor de IA se validan antes de persistirse; una salida inválida responde `502` y queda registrada como ejecución fallida.
+Las generaciones repetidas responden `409` para evitar duplicados. Una salida inválida responde `502` y queda registrada como ejecución fallida. Ante falta de saldo, la aplicación responde `503` con el motivo y permite reintentar en la misma necesidad después de resolverlo.
 
 ## Pruebas
 
@@ -79,15 +86,15 @@ pip install -r requirements.txt -r requirements-dev.txt
 pytest -q
 ```
 
-Resultado verificado para el corte de la semana 8: `3 passed`.
+La suite usa SQLite temporal o una base PostgreSQL 16 de pruebas llamada `sdlc_test` si se indica `SDLC_TEST_DATABASE_URL`. La suite vacía las tablas de esa base de pruebas y simula las respuestas del proveedor. GitHub Actions está configurado para comprobar ambos motores.
 
 ## Estructura relevante
 
 ```text
 backend/app/       API FastAPI, persistencia y adaptador IA
 backend/prompts/   prompts versionados
-backend/tests/     prueba integral del flujo MVP
-backend/migrations migración inicial Alembic
+backend/tests/     pruebas de integración y del adaptador de IA
+backend/migrations migraciones Alembic
 docs/              decisiones de implementación y modelo de datos
 ```
 

@@ -1,11 +1,18 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from datetime import timezone
+from secrets import compare_digest
+from typing import Annotated
+
+import httpx
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .config import settings
 from .db import get_db
-from .llm import LLMService
+from .llm import Generation, LLMService, provider_message
 from .models import (
     AcceptanceCriteria,
     AIExecution,
@@ -16,20 +23,44 @@ from .models import (
     Requirement,
     TestCase,
     TestCaseStep,
+    utc_now,
 )
 from .schemas import (
     NeedIn,
     NeedOut,
     ProjectIn,
     ProjectOut,
-    RequirementUpdate,
+    RequirementEdit,
     RequirementsGeneration,
     ReviewDecision,
     TestsGeneration,
 )
 
-router = APIRouter()
+async def check_browser_origin(request: Request) -> None:
+    """Evita que otra página active la API local desde el navegador."""
+    origin = request.headers.get("origin")
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and origin:
+        if origin != f"{request.url.scheme}://{request.url.netloc}":
+            raise HTTPException(403, "Origen de la solicitud no permitido")
+
+
+router = APIRouter(dependencies=[Depends(check_browser_origin)])
 llm = LLMService()
+ReviewerToken = Annotated[str | None, Header(alias="X-SDLC-Reviewer-Token")]
+
+
+class UnknownAcceptanceCriteria(ValueError):
+    pass
+
+
+def verify_reviewer(decision: ReviewDecision, token: str | None) -> None:
+    if settings.uses_live_provider and "reviewer" not in decision.model_fields_set:
+        raise HTTPException(422, "Indica el código del revisor para registrar la decisión")
+    if not settings.reviewer_tokens:
+        return
+    expected = settings.reviewer_tokens.get(decision.reviewer)
+    if not expected or not token or not compare_digest(token.encode(), expected.get_secret_value().encode()):
+        raise HTTPException(401, "Credencial de revisor inválida")
 
 
 def project_or_404(db: Session, project_id: int) -> Project:
@@ -51,6 +82,7 @@ def requirement_or_404(
 def requirement_payload(requirement: Requirement) -> dict:
     return {
         "id": requirement.id,
+        "model": requirement.ai_execution.model if requirement.ai_execution else None,
         "need_id": requirement.need_id,
         "code": requirement.code,
         "type": requirement.type,
@@ -68,6 +100,7 @@ def requirement_payload(requirement: Requirement) -> dict:
 def test_payload(test: TestCase) -> dict:
     return {
         "id": test.id,
+        "model": test.ai_execution.model if test.ai_execution else None,
         "requirement_id": test.requirement_id,
         "code": test.code,
         "title": test.title,
@@ -108,32 +141,69 @@ def prompt_version(db: Session, agent: str) -> PromptVersion:
     return version
 
 
-def start_execution(db: Session, agent: str, payload: dict) -> AIExecution:
+def start_execution(db: Session, agent: str, need_id: int, payload: dict) -> int:
     execution = AIExecution(
+        need_id=need_id,
         prompt_version=prompt_version(db, agent),
         agent_type=agent,
-        model=settings.ai_model if settings.ai_api_key else "demo",
-        temperature=0.2 if settings.ai_api_key else None,
+        model=settings.ai_model if settings.uses_live_provider else "demo",
+        temperature=0.2 if settings.uses_live_provider else None,
         input_json=payload,
         status="RUNNING",
         execution_time_ms=0,
     )
     db.add(execution)
+    db.flush()
+    execution_id = execution.id
+    # No mantener una transacción abierta mientras responde el proveedor.
     db.commit()
-    db.refresh(execution)
-    return execution
+    return execution_id
 
 
-def mark_execution_failed(db: Session, execution_id: int, exc: Exception) -> None:
+def generation_failure(
+    db: Session, execution_id: int, exc: Exception, result: Generation | None
+) -> HTTPException:
     db.rollback()
+    detail = "No se pudo completar la generación."
+    error = type(exc).__name__
+    status_code = status.HTTP_502_BAD_GATEWAY
+    if isinstance(exc, ValidationError):
+        detail = "El agente produjo una respuesta con campos inválidos."
+        error = str(exc.errors(include_input=False, include_context=False, include_url=False))
+    elif isinstance(exc, httpx.HTTPStatusError):
+        detail = error = provider_message(exc.response)
+        if exc.response.status_code == 429 or exc.response.is_server_error:
+            status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    elif isinstance(exc, httpx.TimeoutException):
+        detail = "Se agotó el tiempo de espera de la API de IA."
+        status_code = status.HTTP_504_GATEWAY_TIMEOUT
+    elif isinstance(exc, httpx.RequestError):
+        detail = "No se pudo establecer la conexión con la API de IA."
+    elif isinstance(exc, UnknownAcceptanceCriteria):
+        detail = "El agente de pruebas hizo referencia a criterios inexistentes."
+        error = str(exc)
+    elif isinstance(exc, HTTPException):
+        error = str(exc.detail)
+
     execution = db.get(AIExecution, execution_id)
     if execution:
+        if result is not None:
+            record_generation(execution, result, result.output)
         execution.status = "FAILURE"
-        if isinstance(exc, ValidationError):
-            execution.error_message = str(exc.errors(include_input=False))[:2000]
-        else:
-            execution.error_message = str(exc)[:2000]
+        execution.execution_time_ms = round((utc_now() - execution.created_at).total_seconds() * 1000)
+        execution.error_message = error[:2000]
         db.commit()
+    if isinstance(exc, HTTPException):
+        return exc
+    return HTTPException(status_code, detail)
+
+
+def record_generation(execution: AIExecution, result: Generation, output: dict) -> None:
+    execution.model = result.model
+    execution.output_json = output
+    execution.execution_time_ms = result.elapsed_ms
+    execution.input_tokens = result.input_tokens
+    execution.output_tokens = result.output_tokens
 
 
 @router.post("/projects", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
@@ -197,21 +267,21 @@ def generate_requirements(need_id: int, db: Session = Depends(get_db)):
         )
 
     input_payload = {"description": need.description}
-    execution = start_execution(db, "REQUIREMENTS", input_payload)
+    execution_id = start_execution(db, "REQUIREMENTS", need.id, input_payload)
+    result = None
     try:
-        raw_output, elapsed_ms, model = llm.generate("REQUIREMENTS", input_payload)
-        output = RequirementsGeneration.model_validate(raw_output)
+        result = llm.generate("REQUIREMENTS", input_payload)
+        output = RequirementsGeneration.model_validate(result.output)
         need = db.get(Need, need_id, with_for_update=True, populate_existing=True)
         if need.requirements:
             raise HTTPException(409, "La necesidad ya tiene requisitos generados")
-        execution.model = model
-        execution.output_json = output.model_dump()
-        execution.execution_time_ms = elapsed_ms
+        execution = db.get(AIExecution, execution_id)
+        record_generation(execution, result, output.model_dump())
         execution.status = "SUCCESS"
         for row in output.requirements:
             requirement = Requirement(
                 need_id=need.id,
-                ai_execution_id=execution.id,
+                ai_execution_id=execution_id,
                 code=row.code,
                 type=row.type,
                 title=row.title,
@@ -225,19 +295,13 @@ def generate_requirements(need_id: int, db: Session = Depends(get_db)):
             db.add(requirement)
         db.commit()
     except Exception as exc:
-        mark_execution_failed(db, execution.id, exc)
-        if isinstance(exc, HTTPException):
-            raise
-        detail = "El agente de requisitos no produjo una respuesta válida"
-        if not isinstance(exc, ValidationError):
-            detail = "No fue posible ejecutar el agente de requisitos"
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail) from exc
+        raise generation_failure(db, execution_id, exc, result)
 
     return {
         "count": len(output.requirements),
-        "execution_id": execution.id,
-        "execution_ms": elapsed_ms,
-        "model": model,
+        "execution_id": execution_id,
+        "execution_ms": result.elapsed_ms,
+        "model": result.model,
         "ambiguities": output.ambiguities,
         "missing_information": output.missing_information,
     }
@@ -246,9 +310,11 @@ def generate_requirements(need_id: int, db: Session = Depends(get_db)):
 @router.put("/requirements/{requirement_id}")
 def update_requirement(
     requirement_id: int,
-    data: RequirementUpdate,
+    data: RequirementEdit,
     db: Session = Depends(get_db),
+    token: ReviewerToken = None,
 ):
+    verify_reviewer(data, token)
     requirement = requirement_or_404(db, requirement_id, lock=True)
     if requirement.tests:
         raise HTTPException(
@@ -256,7 +322,7 @@ def update_requirement(
             "No se puede editar un requisito que ya tiene casos de prueba",
         )
     original = requirement_payload(requirement)
-    fields = data.model_dump(exclude={"acceptance_criteria"})
+    fields = data.model_dump(exclude={"acceptance_criteria", "reviewer", "reason"})
     for field, value in fields.items():
         setattr(requirement, field, value)
     requirement.acceptance_criteria.clear()
@@ -271,10 +337,11 @@ def update_requirement(
     db.add(
         HumanReview(
             requirement=requirement,
-            reviewer="user",
+            reviewer=data.reviewer,
             action="EDIT",
             original_value=original,
             new_value=updated,
+            reason=data.reason,
         )
     )
     db.commit()
@@ -287,13 +354,16 @@ def decide_requirement(
     action: str,
     decision: ReviewDecision | None = None,
     db: Session = Depends(get_db),
+    token: ReviewerToken = None,
 ):
+    decision = decision or ReviewDecision()
+    verify_reviewer(decision, token)
     requirement = requirement_or_404(db, requirement_id, lock=True)
     if action == "reject" and requirement.tests:
         raise HTTPException(409, "No se puede rechazar un requisito con casos asociados")
     if action not in {"approve", "reject"}:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Acción no válida")
-    decision = decision or ReviewDecision()
+    original = requirement_payload(requirement)
     requirement.status = "APPROVED" if action == "approve" else "REJECTED"
     db.flush()
     db.add(
@@ -301,6 +371,7 @@ def decide_requirement(
             requirement=requirement,
             reviewer=decision.reviewer,
             action=requirement.status,
+            original_value=original,
             new_value=requirement_payload(requirement),
             reason=decision.reason,
         )
@@ -310,13 +381,78 @@ def decide_requirement(
 
 
 @router.post("/requirements/{requirement_id}/approve", include_in_schema=False)
-def approve_requirement(requirement_id: int, db: Session = Depends(get_db)):
-    return decide_requirement(requirement_id, "approve", None, db)
+def approve_requirement(requirement_id: int, db: Session = Depends(get_db), token: ReviewerToken = None):
+    return decide_requirement(requirement_id, "approve", None, db, token)
 
 
 @router.post("/requirements/{requirement_id}/reject", include_in_schema=False)
-def reject_requirement(requirement_id: int, db: Session = Depends(get_db)):
-    return decide_requirement(requirement_id, "reject", None, db)
+def reject_requirement(requirement_id: int, db: Session = Depends(get_db), token: ReviewerToken = None):
+    return decide_requirement(requirement_id, "reject", None, db, token)
+
+
+def testing_payload(db: Session, target: Requirement) -> dict:
+    """Las reglas compartidas aportan contexto. Solo el requisito objetivo aporta enlaces."""
+    payload = {
+        "requirement": {
+            "code": target.code,
+            "title": target.title,
+            "description": target.description,
+            "acceptance_criteria": [
+                {"code": item.code, "description": item.description}
+                for item in sorted(target.acceptance_criteria, key=lambda row: row.id)
+            ],
+        }
+    }
+    others = (
+        db.query(Requirement)
+        .filter_by(need_id=target.need_id, status="APPROVED")
+        .filter(Requirement.id != target.id)
+        .order_by(Requirement.id)
+        .all()
+    )
+    if others:
+        payload["approved_context"] = [
+            {
+                "description": row.description,
+                "criteria": [item.description for item in sorted(row.acceptance_criteria, key=lambda c: c.id)],
+            }
+            for row in others
+        ]
+    return payload
+
+
+def build_test_cases(
+    requirement: Requirement, execution_id: int, output: TestsGeneration
+) -> list[TestCase]:
+    """Construye un lote completo y comprueba sus enlaces antes de persistirlo."""
+    criteria_by_code = {item.code: item for item in requirement.acceptance_criteria}
+    linked = {code for row in output.test_cases for code in row.acceptance_criteria_codes}
+    unknown_codes = linked - criteria_by_code.keys()
+    if unknown_codes:
+        raise UnknownAcceptanceCriteria(
+            "Criterios de aceptación desconocidos: " + ", ".join(sorted(unknown_codes))
+        )
+    cases = []
+    for row in output.test_cases:
+        test = TestCase(
+            requirement_id=requirement.id,
+            ai_execution_id=execution_id,
+            code=row.code,
+            title=row.title,
+            type=row.type,
+            preconditions=row.preconditions,
+            test_data=row.test_data,
+            expected_result=row.expected_result,
+        )
+        test.steps = [
+            TestCaseStep(step_order=index, description=step)
+            for index, step in enumerate(row.steps, 1)
+        ]
+        test.acceptance_criteria = [
+            criteria_by_code[code] for code in row.acceptance_criteria_codes
+        ]
+        cases.append(test)
+    return cases
 
 
 @router.post("/requirements/{requirement_id}/generate-tests")
@@ -333,73 +469,45 @@ def generate_tests(requirement_id: int, db: Session = Depends(get_db)):
             "El requisito ya tiene casos de prueba generados",
         )
 
-    criteria = [
-        {"code": item.code, "description": item.description}
-        for item in requirement.acceptance_criteria
-    ]
     snapshot = requirement_payload(requirement)
-    input_payload = {
-        "requirement": {
-            "code": requirement.code,
-            "title": requirement.title,
-            "description": requirement.description,
-            "acceptance_criteria": criteria,
-        }
-    }
-    execution = start_execution(db, "TESTING", input_payload)
+    need_id = requirement.need_id
+    input_payload = testing_payload(db, requirement)
+    execution_id = start_execution(db, "TESTING", need_id, input_payload)
+    result = None
     try:
-        raw_output, elapsed_ms, model = llm.generate("TESTING", input_payload)
-        output = TestsGeneration.model_validate(raw_output)
-        requirement = requirement_or_404(db, requirement_id, lock=True)
+        result = llm.generate("TESTING", input_payload)
+        output = TestsGeneration.model_validate(result.output)
+        # Bloquear en orden estable al comprobar si cambió algún requisito del contexto.
+        related = (
+            db.query(Requirement)
+            .filter_by(need_id=need_id)
+            .order_by(Requirement.id)
+            .populate_existing()
+            .with_for_update()
+            .all()
+        )
+        requirement = next((item for item in related if item.id == requirement_id), None)
+        if requirement is None:
+            raise HTTPException(409, "El requisito ya no está disponible")
         if requirement.status != "APPROVED" or requirement_payload(requirement) != snapshot:
             raise HTTPException(409, "El requisito cambió durante la generación")
+        if testing_payload(db, requirement) != input_payload:
+            raise HTTPException(409, "Las reglas aprobadas cambiaron durante la generación")
         if requirement.tests:
             raise HTTPException(409, "El requisito ya tiene casos de prueba generados")
-        criteria_by_code = {item.code: item for item in requirement.acceptance_criteria}
-        execution.model = model
-        execution.output_json = output.model_dump()
-        execution.execution_time_ms = elapsed_ms
+        execution = db.get(AIExecution, execution_id)
+        record_generation(execution, result, output.model_dump())
         execution.status = "SUCCESS"
-        for row in output.test_cases:
-            unknown_codes = set(row.acceptance_criteria_codes) - set(criteria_by_code)
-            if unknown_codes:
-                raise ValueError(
-                    "Criterios de aceptación desconocidos: "
-                    + ", ".join(sorted(unknown_codes))
-                )
-            test = TestCase(
-                requirement_id=requirement.id,
-                ai_execution_id=execution.id,
-                code=row.code,
-                title=row.title,
-                type=row.type,
-                preconditions=row.preconditions,
-                test_data=row.test_data,
-                expected_result=row.expected_result,
-            )
-            test.steps = [
-                TestCaseStep(step_order=index, description=step)
-                for index, step in enumerate(row.steps, 1)
-            ]
-            test.acceptance_criteria = [
-                criteria_by_code[code] for code in row.acceptance_criteria_codes
-            ]
-            db.add(test)
+        db.add_all(build_test_cases(requirement, execution_id, output))
         db.commit()
     except Exception as exc:
-        mark_execution_failed(db, execution.id, exc)
-        if isinstance(exc, HTTPException):
-            raise
-        detail = "El agente de pruebas no produjo una respuesta válida"
-        if not isinstance(exc, ValidationError):
-            detail = "No fue posible ejecutar el agente de pruebas"
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail) from exc
+        raise generation_failure(db, execution_id, exc, result)
 
     return {
         "count": len(output.test_cases),
-        "execution_id": execution.id,
-        "execution_ms": elapsed_ms,
-        "model": model,
+        "execution_id": execution_id,
+        "execution_ms": result.elapsed_ms,
+        "model": result.model,
     }
 
 
@@ -416,13 +524,15 @@ def decide_test(
     action: str,
     decision: ReviewDecision | None = None,
     db: Session = Depends(get_db),
+    token: ReviewerToken = None,
 ):
+    decision = decision or ReviewDecision()
+    verify_reviewer(decision, token)
     test = db.get(TestCase, test_id, with_for_update=True)
     if not test:
         raise HTTPException(404, "Caso de prueba no encontrado")
     if action not in {"approve", "reject"}:
         raise HTTPException(404, "Acción no válida")
-    decision = decision or ReviewDecision()
     original = test_payload(test)
     test.status = "APPROVED" if action == "approve" else "REJECTED"
     db.add(HumanReview(
@@ -483,20 +593,9 @@ def traceability(project_id: int, db: Session = Depends(get_db)):
 def metrics(project_id: int, db: Session = Depends(get_db)):
     project = project_or_404(db, project_id)
     requirements = [item for need in project.needs for item in need.requirements]
-    execution_ids = {
-        execution_id
-        for requirement in requirements
-        for execution_id in [
-            requirement.ai_execution_id,
-            *(test.ai_execution_id for test in requirement.tests),
-        ]
-        if execution_id is not None
-    }
-    executions = (
-        db.query(AIExecution).filter(AIExecution.id.in_(execution_ids)).all()
-        if execution_ids
-        else []
-    )
+    tests = [test for requirement in requirements for test in requirement.tests]
+    executions = project_executions(db, project_id)
+    successful = [item for item in executions if item.status == "SUCCESS"]
     criteria = [
         criterion
         for requirement in requirements
@@ -512,23 +611,31 @@ def metrics(project_id: int, db: Session = Depends(get_db)):
     ]
     traced = [item for item in approved if item.tests]
     covered_criteria = [criterion for criterion in criteria if criterion.tests]
-    tests = [test for requirement in requirements for test in requirement.tests]
     valid_tests = [test for test in tests if test.requirement.status == "APPROVED"]
 
-    def percentage(part: int, total: int) -> float:
-        return round((part / total) * 100, 2) if total else 0.0
+    def percentage(part: int, total: int) -> float | None:
+        return round((part / total) * 100, 2) if total else None
 
     average_time = (
-        round(sum(item.execution_time_ms for item in executions) / len(executions), 2)
-        if executions
-        else 0.0
+        round(sum(item.execution_time_ms for item in successful) / len(successful), 2)
+        if successful
+        else None
     )
     return {
         "needs": len(project.needs),
         "requirements": len(requirements),
         "approved_requirements": len(approved),
+        "traced_requirements": len(traced),
+        "complete_requirements": len(complete),
+        "acceptance_criteria": len(criteria),
+        "covered_acceptance_criteria": len(covered_criteria),
         "test_cases": len(tests),
-        "ai_executions": len(execution_ids),
+        "pending_test_cases": sum(t.status in {"GENERATED", "IN_REVIEW"} for t in tests),
+        "approved_test_cases": sum(t.status == "APPROVED" for t in tests),
+        "rejected_test_cases": sum(t.status == "REJECTED" for t in tests),
+        "valid_test_links": len(valid_tests),
+        "ai_executions": len(successful),
+        "ai_failed_executions": sum(item.status == "FAILURE" for item in executions),
         "quality_indicators": {
             "average_generation_time_ms": average_time,
             "requirements_completeness_pct": percentage(
@@ -549,3 +656,88 @@ def metrics(project_id: int, db: Session = Depends(get_db)):
             "time_reduction_requires_manual_baseline": True,
         },
     }
+
+
+def project_executions(db: Session, project_id: int) -> list[AIExecution]:
+    return (
+        db.query(AIExecution)
+        .join(Need, AIExecution.need_id == Need.id)
+        .filter(Need.project_id == project_id)
+        .order_by(AIExecution.id)
+        .all()
+    )
+
+
+@router.get("/projects/{project_id}/evidence", response_class=JSONResponse)
+def export_evidence(project_id: int, db: Session = Depends(get_db)):
+    project = project_or_404(db, project_id)
+    needs = sorted(project.needs, key=lambda item: item.id)
+    requirements = sorted(
+        (item for need in needs for item in need.requirements), key=lambda item: item.id
+    )
+    tests = sorted(
+        (item for requirement in requirements for item in requirement.tests),
+        key=lambda item: item.id,
+    )
+    artifacts = [*requirements, *tests]
+    current_execution_ids = {item.ai_execution_id for item in artifacts}
+    reviews = sorted((review for item in artifacts for review in item.reviews), key=lambda item: item.id)
+    executions = project_executions(db, project_id)
+
+    data = {
+        "schema_version": 1,
+        "exported_at": utc_now().replace(tzinfo=timezone.utc),
+        "project": ProjectOut.model_validate(project),
+        "needs": [NeedOut.model_validate(need) for need in needs],
+        "requirements": [
+            {**requirement_payload(item), "execution_id": item.ai_execution_id}
+            for item in requirements
+        ],
+        "test_cases": [
+            {**test_payload(item), "execution_id": item.ai_execution_id}
+            for item in tests
+        ],
+        "reviews": [
+            {
+                "id": item.id,
+                "requirement_id": item.requirement_id,
+                "test_case_id": item.test_case_id,
+                "reviewer": item.reviewer,
+                "action": item.action,
+                "reason": item.reason,
+                "original_value": item.original_value,
+                "new_value": item.new_value,
+                "created_at": item.created_at.replace(tzinfo=timezone.utc),
+            }
+            for item in reviews
+        ],
+        "executions": [
+            {
+                "id": item.id,
+                "need_id": item.need_id,
+                "agent_type": item.agent_type,
+                "has_current_artifacts": item.id in current_execution_ids,
+                "model": item.model,
+                "prompt_version": item.prompt_version.version if item.prompt_version else None,
+                "temperature": item.temperature,
+                "execution_time_ms": item.execution_time_ms,
+                "input_tokens": item.input_tokens,
+                "output_tokens": item.output_tokens,
+                "status": item.status,
+                "error_message": item.error_message,
+                "created_at": item.created_at.replace(tzinfo=timezone.utc),
+                "input": item.input_json,
+                "output": item.output_json,
+            }
+            for item in executions
+        ],
+        "traceability": traceability(project_id, db),
+        "metrics": metrics(project_id, db),
+    }
+    return JSONResponse(
+        jsonable_encoder(data),
+        headers={
+            "Content-Disposition": f'attachment; filename="sdlc-ai-proyecto-{project_id}.json"',
+            "Cache-Control": "no-store",
+        },
+    )

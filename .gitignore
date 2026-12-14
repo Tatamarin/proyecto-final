@@ -10,4 +10,5 @@ htmlcov/
 .venv/
 venv/
 .DS_Store
-
+.vscode
+docs

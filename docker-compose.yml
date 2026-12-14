@@ -5,7 +5,7 @@ services:
       POSTGRES_USER: sdlc
       POSTGRES_PASSWORD: sdlc
       POSTGRES_DB: sdlc_ai
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:${SDLC_DB_PORT:-5432}:5432"]
     volumes: ["postgres_data:/var/lib/postgresql/data"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U sdlc -d sdlc_ai"]
@@ -15,11 +15,20 @@ services:
   backend:
     build: ./backend
     environment:
+      SDLC_API_PORT: ${SDLC_API_PORT:-8000}
       DATABASE_URL: postgresql+psycopg://sdlc:sdlc@db:5432/sdlc_ai
       AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODE: ${AI_MODE:-auto}
       AI_MODEL: ${AI_MODEL:-gpt-4o-mini}
       AI_BASE_URL: ${AI_BASE_URL:-https://api.openai.com/v1}
-    ports: ["8000:8000"]
+      REVIEWER_TOKENS: ${REVIEWER_TOKENS:-}
+    ports: ["127.0.0.1:${SDLC_API_PORT:-8000}:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      start_period: 10s
+      interval: 15s
+      timeout: 5s
+      retries: 3
     depends_on:
       db:
         condition: service_healthy

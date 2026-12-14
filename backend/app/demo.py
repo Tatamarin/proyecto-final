@@ -2,15 +2,17 @@
 import json
 from pathlib import Path
 
-SCENARIO = json.loads(
-    (Path(__file__).parent / "static" / "scenario.json").read_text(encoding="utf-8")
-)
+SCENARIOS = [
+    json.loads((Path(__file__).parent / "static" / filename).read_text(encoding="utf-8"))
+    for filename in ("scenario.json", "scenario-reservas.json")
+]
+SCENARIO = SCENARIOS[0]
 
 
 def demo_requirements(payload: dict) -> dict:
     description = payload["description"]
-    matches = description.strip() == SCENARIO["description"]
-    requirements = SCENARIO["requirements"] if matches else [{
+    reference = next((scenario for scenario in SCENARIOS if description.strip() == scenario["description"]), None)
+    requirements = reference["requirements"] if reference else [{
         "code": "REQ-001",
         "type": "functional",
         "title": "Implementar la necesidad",
@@ -26,19 +28,22 @@ def demo_requirements(payload: dict) -> dict:
 
 def demo_tests(payload: dict) -> dict:
     requirement = payload["requirement"]
-    reference = next(
-        (row for row in SCENARIO["requirements"] if row["code"] == requirement["code"]), None
-    )
     criteria = requirement["acceptance_criteria"]
-    if reference and (
-        requirement["description"] == reference["description"]
-        and sorted(criteria, key=lambda row: row["code"])
-        == sorted(reference["acceptance_criteria"], key=lambda row: row["code"])
-    ):
+    ordered = sorted(criteria, key=lambda row: row["code"])
+    reference = next((
+        scenario for scenario in SCENARIOS
+        if any(
+            row["code"] == requirement["code"]
+            and row["description"] == requirement["description"]
+            and sorted(row["acceptance_criteria"], key=lambda item: item["code"]) == ordered
+            for row in scenario["requirements"]
+        )
+    ), None)
+    if reference:
         cases = [
             {**case, "acceptance_criteria_codes": [criterion["code"]]}
             for criterion in criteria
-            for case in SCENARIO["cases"][criterion["code"]]
+            for case in reference["cases"][criterion["code"]]
         ]
     else:
         codes = [item["code"] for item in criteria]
