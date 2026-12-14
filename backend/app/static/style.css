@@ -267,6 +267,9 @@ button[aria-busy="true"]::before { content: ""; width: 1em; height: 1em; border:
   input,textarea,select { font-size: 16px; }
 }
 @media (max-width: 410px) {
+  .top .shell { gap: .7rem; }
+  #provider-status { display: none; }
+  .top .brand { margin-right: auto; }
   nav svg,#total { display: none; }
   nav { justify-content: space-between; gap: .25rem; }
   nav button { font-size: .84rem; }

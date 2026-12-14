@@ -1,4 +1,14 @@
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.dump
+*.backup
+*.sql
+*.log
+sdlc-ai-proyecto-*.json
+Evidencia_OpenAI*
 *.db
 *.sqlite
 *.sqlite3

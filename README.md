@@ -1,6 +1,12 @@
 # SDLC-AI
 
-Prototipo académico para transformar una necesidad en requisitos revisables y, tras su aprobación, en casos de prueba vinculados a criterios de aceptación. La interfaz web y la API incluyen recuperación de contraseña y reservas de salas.
+Prototipo académico para transformar una necesidad en requisitos revisables y, tras su aprobación, en casos de prueba vinculados a criterios de aceptación. Los escenarios del informe FIDI son recuperación de acceso y entrega de trabajos en PDF.
+
+## Publicar el portal
+
+Sigue la [guía de Render y Neon](DESPLIEGUE.md) para conectar GitHub, configurar `DATABASE_URL` y `AI_API_KEY` en el servidor y copiar la evidencia del informe. [render.yaml](render.yaml) define un servicio web gratuito con PostgreSQL externo.
+
+El portal abre directamente, sin contraseña. Cualquier visitante puede consultar y exportar los datos, registrar proyectos, revisar contenido y solicitar generaciones de pago con OpenAI. El límite de Render es de 20 generaciones diarias para todo el portal. Docker Compose mantiene el entorno local en 127.0.0.1.
 
 ## Repositorio y documentación
 

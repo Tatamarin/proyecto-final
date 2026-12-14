@@ -1,31 +1,11 @@
+import {icon, list, node, pending, renderCase, renderRequirementCard, stateLabels} from "./artifacts.js";
+
 const $ = (id) => document.getElementById(id);
 const projects = $("projects");
 const needs = $("needs");
-const stateLabels = {
-  GENERATED: "Generado", IN_REVIEW: "En revisión", APPROVED: "Aprobado", REJECTED: "Rechazado",
-};
-const typeLabels = {positive: "Positivo", negative: "Negativo", boundary: "De frontera"};
-const pending = test => ["GENERATED", "IN_REVIEW"].includes(test.status);
 let busy = false;
 let feedbackTimer;
 let needRows = [];
-
-function icon(id) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  const use = document.createElementNS(ns, "use");
-  use.setAttribute("href", `#${id}`);
-  svg.setAttribute("aria-hidden", "true");
-  svg.append(use);
-  return svg;
-}
-
-function statusBadge(item) {
-  const label = pending(item) ? "Pendiente" : stateLabels[item.status];
-  const badge = node("span", label, `status ${item.status.toLowerCase()}`);
-  if (item.model) badge.title = `Modelo · ${item.model}`;
-  return badge;
-}
 
 async function request(path, method = "GET", body) {
   const response = await fetch(path, {
@@ -37,13 +17,6 @@ async function request(path, method = "GET", body) {
   const detail = typeof payload.detail === "string" ? payload.detail
     : payload.detail?.map?.(entry => entry.msg).join(". ");
   throw new Error(detail || "La solicitud no pudo completarse.");
-}
-
-function node(tag, text, className) {
-  const element = document.createElement(tag);
-  element.textContent = text ?? "";
-  if (className) element.className = className;
-  return element;
 }
 
 function button(label, action, secondary = false) {
@@ -114,6 +87,14 @@ function syncControls() {
 }
 
 function showView(matrix) {
+  const url = new URL(location.href);
+  if (matrix) {
+    url.hash = "";
+    url.searchParams.set("vista", "matriz");
+  } else {
+    url.searchParams.delete("vista");
+  }
+  history.replaceState(null, "", url);
   $("work").hidden = matrix;
   $("matrix-panel").hidden = !matrix;
   $("review").hidden = matrix || $("requirements").dataset.hasRequirements !== "true";
@@ -177,12 +158,6 @@ function selectDefaultNeed(trace) {
   needs.value = selected.value;
 }
 
-function list(tag, rows) {
-  const element = node(tag);
-  rows.forEach(row => element.append(node("li", row)));
-  return element;
-}
-
 function reviewData() {
   const input = $("reviewer");
   const reviewer = input.value.trim();
@@ -200,24 +175,13 @@ async function decide(url, action) {
   return action === "approve" ? "Aprobación registrada." : "Rechazo registrado.";
 }
 
-function renderCase(test) {
-  const entry = node("details", "", "case");
-  entry.id = `caso-${test.id}`;
-  entry.dataset.pending = String(pending(test));
-  const summary = node("summary");
-  summary.append(icon("down"), node("code", test.code), node("span", test.title), statusBadge(test));
-  const detail = node("div", "", "case-body");
-  detail.append(node("p", `${typeLabels[test.type]} · ${test.acceptance_criteria_codes.join(", ")}`, "case-meta"));
-  if (test.preconditions.length) detail.append(node("h4", "Precondiciones"), list("ul", test.preconditions));
-  if (test.test_data.length) detail.append(node("h4", "Datos de prueba"), list("ul", test.test_data));
-  detail.append(node("h4", "Pasos"), list("ol", test.steps.map(step => step.description)),
-    node("h4", "Resultado esperado"), node("p", test.expected_result));
+function editableCase(test) {
+  const entry = renderCase(test);
   const actions = node("div", "", "actions");
   const url = `/api/tests/${test.id}`;
   if (test.status !== "APPROVED") actions.append(button("Aprobar caso", () => decide(url, "approve")));
   if (test.status !== "REJECTED") actions.append(button("Rechazar caso", () => decide(url, "reject"), true));
-  detail.append(actions);
-  entry.append(summary, detail);
+  entry.querySelector(".case-body").append(actions);
   return entry;
 }
 
@@ -323,17 +287,7 @@ function appendTestGeneration(actions, requirement, url) {
 }
 
 function renderRequirement(requirement, cases) {
-  const article = node("article", "", "requirement panel");
-  const heading = node("div", "", "requirement-heading");
-  heading.append(node("code", requirement.code), statusBadge(requirement));
-  const criteria = node("ul", "", "criteria");
-  for (const item of requirement.acceptance_criteria) {
-    const row = node("li");
-    row.append(node("code", item.code), node("span", item.description));
-    criteria.append(row);
-  }
-  article.append(heading, node("h3", requirement.title), node("p", requirement.description),
-    node("h4", "Criterios de aceptación"), criteria);
+  const article = renderRequirementCard(requirement);
   const url = `/api/requirements/${requirement.id}`;
   const actions = node("div", "", "actions");
   if (!cases.length) {
@@ -342,7 +296,7 @@ function renderRequirement(requirement, cases) {
     if (requirement.status !== "REJECTED") actions.append(button("Rechazar requisito", () => decide(url, "reject"), true));
     if (requirement.status === "APPROVED") appendTestGeneration(actions, requirement, url);
   }
-  if (cases.length) article.append(node("h4", "Casos de prueba"), ...cases.map(renderCase));
+  if (cases.length) article.append(node("h4", "Casos de prueba"), ...cases.map(editableCase));
   else article.append(actions);
   return article;
 }
@@ -350,6 +304,7 @@ function renderRequirement(requirement, cases) {
 function caseLink(needId, test) {
   const link = node("a", test.code, `case-link ${test.status.toLowerCase()}`);
   const url = new URL(location.href);
+  url.searchParams.delete("vista");
   url.searchParams.set("necesidad", needId);
   url.hash = `caso-${test.id}`;
   link.href = url;
@@ -532,9 +487,11 @@ $("evidence").addEventListener("click", () => run(async () => {
 }));
 run(async () => {
   const runtime = await request("/api/runtime");
+  document.querySelector('a[href="/docs"]').hidden = runtime.docs_enabled === false;
   $("provider-status").textContent = runtime.mode === "live" ? runtime.configured_model : "Modo demo";
   $("provider-status").classList.toggle("demo", runtime.mode !== "live");
   const params = new URLSearchParams(location.search);
   await loadProjects(params.get("proyecto"), params.get("necesidad"));
+  if (params.get("vista") === "matriz" && projects.value === params.get("proyecto")) showView(true);
   openLinkedCase();
 });

@@ -1,4 +1,4 @@
-"""Arranque dentro de Docker con la URL publicada por Compose."""
+"""Arranque de un solo proceso para Docker Compose y Render."""
 
 import logging
 import os
@@ -14,5 +14,9 @@ def show_local_url(record: logging.LogRecord) -> bool:
 
 
 if __name__ == "__main__":
-    logging.getLogger("uvicorn.error").addFilter(show_local_url)
-    uvicorn.run("app.main:app", host="0.0.0.0", port=8000)
+    if not os.getenv("PORT"):
+        logging.getLogger("uvicorn.error").addFilter(show_local_url)
+    uvicorn.run(
+        "app.main:app", host="0.0.0.0", port=int(os.getenv("PORT", "8000")),
+        proxy_headers=False, server_header=False, workers=1,
+    )

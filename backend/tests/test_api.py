@@ -2,10 +2,11 @@ import json
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from app import api as api_module
-from app.db import Base, SessionLocal, engine
+from app.db import SessionLocal
 from app.main import app
 from app.llm import Generation
 from app.models import AIExecution, HumanReview
@@ -14,16 +15,7 @@ from app.models import AIExecution, HumanReview
 client = TestClient(app)
 
 
-def setup_function():
-    if engine.dialect.name == "postgresql":
-        assert engine.url.database == "sdlc_test"
-        tables = ", ".join(engine.dialect.identifier_preparer.quote(t.name) for t in Base.metadata.sorted_tables)
-        with engine.begin() as connection:
-            connection.exec_driver_sql(f"TRUNCATE {tables} RESTART IDENTITY CASCADE")
-        return
-    assert engine.dialect.name == "sqlite" and Path(engine.url.database).name == "test.db"
-    Base.metadata.drop_all(bind=engine)
-    Base.metadata.create_all(bind=engine)
+pytestmark = pytest.mark.usefixtures("empty_database")
 
 
 def test_complete_mvp_flow_and_guards():

@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://render.com/schema/render.yaml.json
+services:
+  - type: web
+    name: sdlc-ai
+    runtime: docker
+    plan: free
+    region: virginia
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /livez
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: AI_MODE
+        value: live
+      - key: AI_MODEL
+        value: gpt-4o-mini
+      - key: AI_DAILY_LIMIT
+        value: "20"
+      - key: DATABASE_URL
+        sync: false
+      - key: AI_API_KEY
+        sync: false

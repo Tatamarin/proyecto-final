@@ -1,4 +1,5 @@
-from datetime import timezone
+import json
+from datetime import timedelta, timezone
 from secrets import compare_digest
 from typing import Annotated
 
@@ -7,6 +8,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -37,11 +39,14 @@ from .schemas import (
 )
 
 async def check_browser_origin(request: Request) -> None:
-    """Evita que otra página active la API local desde el navegador."""
-    origin = request.headers.get("origin")
-    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and origin:
-        if origin != f"{request.url.scheme}://{request.url.netloc}":
-            raise HTTPException(403, "Origen de la solicitud no permitido")
+    """En Render se compara con el origen HTTPS público, incluso detrás del proxy."""
+    if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
+        return
+    public_origin = request.app.state.public_origin
+    origins = request.headers.getlist("origin")
+    expected = public_origin or f"{request.url.scheme}://{request.url.netloc}"
+    if (origins or public_origin) and origins != [expected]:
+        raise HTTPException(403, "Origen de la solicitud no permitido")
 
 
 router = APIRouter(dependencies=[Depends(check_browser_origin)])
@@ -142,6 +147,20 @@ def prompt_version(db: Session, agent: str) -> PromptVersion:
 
 
 def start_execution(db: Session, agent: str, need_id: int, payload: dict) -> int:
+    if settings.production:
+        if len(json.dumps(payload, ensure_ascii=False).encode()) > 48 * 1024:
+            raise HTTPException(413, "El contexto de generación supera los 48 KiB. Reduce el texto.")
+        if db.get_bind().dialect.name == "postgresql":
+            # Serializa solo la reserva de cupo, nunca la espera de la respuesta de OpenAI.
+            db.execute(text("SELECT pg_advisory_xact_lock(7342159)"))
+        today = utc_now().replace(hour=0, minute=0, second=0, microsecond=0)
+        used = db.query(AIExecution).filter(
+            AIExecution.created_at >= today,
+            AIExecution.created_at < today + timedelta(days=1),
+            AIExecution.model != "demo",
+        ).count()
+        if used >= settings.ai_daily_limit:
+            raise HTTPException(429, "Límite diario de generaciones alcanzado. Se renueva a las 00:00 UTC.")
     execution = AIExecution(
         need_id=need_id,
         prompt_version=prompt_version(db, agent),

@@ -97,14 +97,18 @@ class LLMService:
         }
         if urlsplit(settings.ai_base_url).hostname == "api.openai.com":
             request["store"] = False
+        if settings.production:
+            request["max_completion_tokens"] = 4096
+        # En la URL pública cada reserva de cupo autoriza una sola solicitud al proveedor.
+        attempts = 1 if settings.production else 3
         with httpx.Client(timeout=35) as client:
-            for attempt in range(3):
+            for attempt in range(attempts):
                 response = client.post(
                     f"{settings.ai_base_url.rstrip('/')}/chat/completions",
                     headers={"Authorization": f"Bearer {settings.ai_api_key.strip()}"},
                     json=request,
                 )
-                if not retryable(response) or attempt == 2:
+                if not retryable(response) or attempt + 1 == attempts:
                     break
                 delay = response.headers.get("retry-after", "").strip()
                 if delay.isdecimal() and int(delay) > 30:
